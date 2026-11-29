@@ -50,6 +50,8 @@ king 的 ``normalize`` 只在 ``rel not in description`` 时才补前缀 —— 
 from __future__ import annotations
 
 import re
+
+from helpers import deep_probes
 from typing import Optional
 
 __all__ = [
@@ -183,7 +185,7 @@ _RANDOMNESS = re.compile(
 #: 所以捕获组不能紧贴赋值号 —— 必须允许中间出现任意非空白（但不能跨分号），
 #: 否则只能匹配到 ``msg.sender``，把真正的变量名丢掉。
 _STATE_WRITE = re.compile(
-    r"(?<![\w.])([A-Za-z_]\w*)\s*(?:\[[^\]\n]*\])?\s*(?:[+\-*/|&^]?=)(?!=)"
+    r"(?<![\w.])([A-Za-z_]\w*)\s*(?:\[[^\]\n]*\])?\s*(?:[+\-*/|&^]?=|\+\+|--)(?!=)"
 )
 
 #: 非 constant / view 的函数才是可写的入口。
@@ -370,6 +372,46 @@ CLASS_PROBES: tuple[ProbeFamily, ...] = (
 )
 
 
+#: 第二层探测器带来的探针族。
+#: 这些形状（跨函数关系 / 余额校验 / 任意调用 / 记账镜像 / 收款顺序）
+#: 在单函数视角下看不见 —— 真实项目里的高危漏洞大多长这样。
+#: 第二个列表推导而不是 tuple(...)：Python 3.14 的 tuple() 只接受一个参数。
+_DEEP_FAMILIES = tuple([
+    ProbeFamily(
+        key="balancecheck",
+        title=deep_probes._TITLES["balancecheck"],
+        instruction=deep_probes._INSTRUCTIONS["balancecheck"],
+        why=deep_probes._WHYS["balancecheck"],
+    ),
+    ProbeFamily(
+        key="ledger",
+        title=deep_probes._TITLES["ledger"],
+        instruction=deep_probes._INSTRUCTIONS["ledger"],
+        why=deep_probes._WHYS["ledger"],
+    ),
+    ProbeFamily(
+        key="arbitrarycall",
+        title=deep_probes._TITLES["arbitrarycall"],
+        instruction=deep_probes._INSTRUCTIONS["arbitrarycall"],
+        why=deep_probes._WHYS["arbitrarycall"],
+    ),
+    ProbeFamily(
+        key="mirror",
+        title=deep_probes._TITLES["mirror"],
+        instruction=deep_probes._INSTRUCTIONS["mirror"],
+        why=deep_probes._WHYS["mirror"],
+    ),
+    ProbeFamily(
+        key="payorder",
+        title=deep_probes._TITLES["payorder"],
+        instruction=deep_probes._INSTRUCTIONS["payorder"],
+        why=deep_probes._WHYS["payorder"],
+    ),
+])
+
+CLASS_PROBES = CLASS_PROBES + _DEEP_FAMILIES
+
+
 # ---------------------------------------------------------------------------------------------
 # 探测器
 # ---------------------------------------------------------------------------------------------
@@ -528,10 +570,17 @@ def _detect_extcall(rec: dict) -> list[dict]:
 
 
 def _detect_precision(rec: dict) -> list[dict]:
-    """存在整除 / 乘除且带舍入的函数。"""
+    """存在整除 / 乘除且带舍入的函数。
+
+    ``public`` 也要看 —— 定价函数常常是 ``public view``（``computeOraclePrice()``），
+    只看 ``external`` 会漏掉整个价格计算路径。
+    """
     out = []
     for fn in rec["functions"]:
-        if not fn.external:
+        # public / external / view 都要看：定价函数常是 ``public view``，
+        # 而它往往是整个价格计算路径的根。
+        attrs = (fn.attrs or "") + " " + fn.body[:200]
+        if not (fn.external or re.search(r"\bpublic\b|\bview\b", attrs)):
             continue
         body = fn.body
         if not _DIVISION.search(body):
@@ -593,6 +642,10 @@ _DETECTORS = {
     "signature": _detect_signature,
     "initializer": _detect_initializer,
 }
+
+#: 第二层探测器。它们的命中项结构与第一层一致（都带 ``fn``），
+#: 所以下面的渲染与 prompt 构造完全复用。
+_DETECTORS.update(deep_probes.DETECTORS)
 
 
 def detect_all(rec: dict) -> dict[str, list[dict]]:
@@ -656,6 +709,9 @@ _RENDERERS = {
            " and records an initialized flag" if h.get("has_flag") else " and sets no initialized flag")
     ),
 }
+
+#: 第二层探测器的渲染方式。
+_RENDERERS.update(deep_probes.RENDERERS)
 
 
 def build_class_prompts(

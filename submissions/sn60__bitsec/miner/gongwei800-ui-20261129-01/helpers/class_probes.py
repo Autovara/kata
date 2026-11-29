@@ -188,6 +188,15 @@ _STATE_WRITE = re.compile(
     r"(?<![\w.])([A-Za-z_]\w*)\s*(?:\[[^\]\n]*\])?\s*(?:[+\-*/|&^]?=|\+\+|--)(?!=)"
 )
 
+#: 局部变量声明（``uint256[] memory prices = new uint256[](n);``）里的赋值不是状态写入。
+#: ``memory`` / ``calldata`` 局部变量活在栈上；``storage`` 指针才真的指向状态。
+_LOCAL_DECL = re.compile(
+    r"\b\w+\s+(?:memory|calldata)\s+\w+\s*(?:\[[^\]\n]*\])?\s*="
+)
+
+#: view / pure 函数不改 storage —— 它们的任何赋值都是局部变量。
+_READONLY = re.compile(r"\bview\b|\bpure\b", re.I)
+
 #: 非 constant / view 的函数才是可写的入口。
 _EXTERNAL_MUTATION = re.compile(
     r"\bpublic\b|\bexternal\b", re.I
@@ -477,6 +486,26 @@ def _detect_reentrancy(rec: dict) -> list[dict]:
     return out
 
 
+def _real_state_writes(fn) -> list[str]:
+    """真正落到 storage 的写入 —— 排除局部变量声明。
+
+    ``uint256[] memory prices = new uint256[](n);`` 里的 ``prices = ...``
+    是栈上的局部赋值，不是状态写入。但 ``balances[msg.sender] += x`` 是。
+
+    做法：先找出所有 memory/calldata 局部声明的名字，再从写入集合里剔掉它们。
+    """
+    local = set()
+    for m in _LOCAL_DECL.finditer(fn.body):
+        for name in re.findall(r"(\w+)\s*(?:\[[^\]\n]*\])?\s*=", m.group(0)):
+            local.add(name)
+    out = []
+    for m in _STATE_WRITE.finditer(fn.body):
+        if m.group(1) in local:
+            continue
+        out.append(m.group(1))
+    return out
+
+
 def _only_own_balance(fn) -> bool:
     """函数是否只动「调用者自己的份额」。
 
@@ -510,6 +539,9 @@ def _detect_access(rec: dict) -> list[dict]:
     for fn in rec["functions"]:
         if not fn.external:
             continue
+        # view / pure 不改 storage —— 它们「改状态」的信号全是局部变量。
+        if _READONLY.search(fn.attrs or "") or _READONLY.search(fn.body[:160]):
+            continue
         # 修饰符在 attrs 里，不在 body 里 —— 只看 body 会把 onlyOwner 的 setter 误报。
         attrs = fn.attrs or ""
         if _AUTH_MODIFIER.search(attrs):
@@ -523,8 +555,8 @@ def _detect_access(rec: dict) -> list[dict]:
                     "tx_origin": True,
                 })
             continue
-        # 明显只读的函数不算
-        if not _STATE_WRITE.search(fn.body):
+        # 明显只读的函数不算（只看真正落到 storage 的写入）
+        if not _real_state_writes(fn):
             continue
         # 只动「调用者自己的份额」= 用户自有资金，不是权限问题。
         if _only_own_balance(fn):

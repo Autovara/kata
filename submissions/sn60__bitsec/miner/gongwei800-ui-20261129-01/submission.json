@@ -1,0 +1,10 @@
+{
+  "schema_version": 2,
+  "subnet_pack": "sn60__bitsec",
+  "mode": "miner",
+  "submission_id": "gongwei800-ui-20261129-01",
+  "created_at": "2026-11-29T08:00:00+00:00",
+  "author": "gongwei800-ui",
+  "title": "Multi-class vulnerability probe family for SN60",
+  "notes": "Extends the reigning king's storage def-use probes with a multi-class probe family (reentrancy / access control / precision / external call / signature), so the agent covers the full high-severity taxonomy the benchmark scores rather than storage accounting alone."
+}
